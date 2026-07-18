@@ -111,3 +111,4 @@ plan.md     Architecture & roadmap
 Advanced: multiple resume/profile variants ("Backend" vs "ML" targeting), feedback-learned ranking
 (thumbs up/down retrains weights), networking/referral paths, and a mock-interview chat.
 # Job-finder
+# Job-hunter
