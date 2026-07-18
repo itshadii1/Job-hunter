@@ -40,9 +40,9 @@ the same Python backend directly.
 
 ### 1. Database — Neon (2 min)
 1. Create a free project at <https://neon.tech> → copy the connection string.
-2. Add the psycopg2 driver prefix so SQLAlchemy uses it:
+2. Add the psycopg driver prefix so SQLAlchemy uses it:
    ```
-   postgresql+psycopg2://USER:PASSWORD@HOST/DBNAME?sslmode=require
+   postgresql+psycopg://USER:PASSWORD@HOST/DBNAME?sslmode=require
    ```
    (Neon persists your data across restarts — Streamlit Cloud's own disk is
    ephemeral, so a hosted DB is what keeps your profile/applications.)
@@ -53,7 +53,7 @@ the same Python backend directly.
 3. **Main file path:** `streamlit_app.py`. Branch: `main`.
 4. **Advanced settings → Secrets:** paste (from `.streamlit/secrets.toml.example`):
    ```toml
-   DATABASE_URL = "postgresql+psycopg2://USER:PASSWORD@HOST/DBNAME?sslmode=require"
+   DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@HOST/DBNAME?sslmode=require"
    # ANTHROPIC_API_KEY = "sk-ant-..."   # optional, leave off to stay free
    ```
 5. **Deploy.** First build installs `requirements.txt` (torch-free, so it's quick
@@ -90,9 +90,9 @@ All three hosts deploy from a Git repo. Push this project to a GitHub repo you o
 ## 1. Database — Neon (2 min)
 
 1. Create a free project at <https://neon.tech> → you get a connection string.
-2. Convert it to the SQLAlchemy/psycopg2 form (add `+psycopg2`):
+2. Convert it to the SQLAlchemy/psycopg form (add `+psycopg`):
    ```
-   postgresql+psycopg2://USER:PASSWORD@HOST/DBNAME?sslmode=require
+   postgresql+psycopg://USER:PASSWORD@HOST/DBNAME?sslmode=require
    ```
    Keep this for step 2. (Any free Postgres works — Supabase, Railway, etc.)
 
@@ -145,7 +145,7 @@ env vars on Render (see [.env.example](.env.example)).
 
 | Var | Where | Required | Default / example |
 |---|---|---|---|
-| `DATABASE_URL` | API | ✅ | `postgresql+psycopg2://…?sslmode=require` |
+| `DATABASE_URL` | API | ✅ | `postgresql+psycopg://…?sslmode=require` |
 | `CORS_ORIGINS` | API | ✅ | `["https://your-app.vercel.app"]` or `["*"]` |
 | `PORT` | API | auto | injected by Render |
 | `ANTHROPIC_API_KEY` | API | ❌ | enables Claude rerank + generation |

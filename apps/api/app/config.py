@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # Database. Defaults to local Postgres; docker-compose overrides the host.
     # For a quick no-Postgres smoke test, set DATABASE_URL=sqlite:///./dev.db
-    database_url: str = "postgresql+psycopg2://jobhunter:jobhunter@localhost:5432/jobhunter"
+    database_url: str = "postgresql+psycopg://jobhunter:jobhunter@localhost:5432/jobhunter"
 
     # Where uploaded resumes are stored on disk (dev blob storage).
     storage_dir: Path = Path("storage")

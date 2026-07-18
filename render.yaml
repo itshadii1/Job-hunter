@@ -15,8 +15,8 @@ services:
     healthCheckPath: /health
     envVars:
       # Paste your Neon (or any) Postgres URL at deploy time. Must use the
-      # psycopg2 driver prefix, e.g.:
-      #   postgresql+psycopg2://USER:PASS@HOST/DB?sslmode=require
+      # psycopg driver prefix, e.g.:
+      #   postgresql+psycopg://USER:PASS@HOST/DB?sslmode=require
       - key: DATABASE_URL
         sync: false
       # Your deployed frontend origin(s), JSON array. Use ["*"] to allow any
