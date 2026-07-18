@@ -1,0 +1,8 @@
+# Streamlit app config (committed). Secrets go in .streamlit/secrets.toml
+# (gitignored) — see secrets.toml.example.
+[theme]
+base = "dark"
+primaryColor = "#6366f1"
+
+[server]
+headless = true

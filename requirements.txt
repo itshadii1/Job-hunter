@@ -1,0 +1,6 @@
+# Root requirements for Streamlit Community Cloud.
+# Reuses the API's deps (SQLAlchemy, parsers, connectors, numpy, anthropic) and
+# adds Streamlit for the UI. Intentionally torch-free — the free local funnel
+# uses a numpy embedder, keeping the deploy well within free-tier memory.
+-r apps/api/requirements.txt
+streamlit==1.41.1

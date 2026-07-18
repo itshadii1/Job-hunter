@@ -1,0 +1,32 @@
+# Free nightly digest scheduler.
+#
+# Render's free tier has no cron, so we schedule from GitHub Actions instead:
+# every night this pings the deployed API's /digests/run, which runs every saved
+# search and records a fresh digest (viewable in-app, or emailed if you enabled
+# SMTP). Set the repo secret API_BASE_URL to your deployed API origin
+# (e.g. https://jobhunter-api.onrender.com).
+name: Nightly digest
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # 06:00 UTC daily — adjust to your morning
+  workflow_dispatch: {} # allow manual runs from the Actions tab
+
+jobs:
+  run-digests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger digest run
+        run: |
+          if [ -z "${API_BASE_URL}" ]; then
+            echo "API_BASE_URL secret not set — skipping."
+            exit 0
+          fi
+          # Render free services sleep; the first request wakes them, so allow
+          # generous timeouts and one retry.
+          curl -fsS --max-time 120 --retry 2 --retry-delay 30 \
+            -X POST "${API_BASE_URL%/}/digests/run" \
+            -H "Content-Type: application/json" \
+            -d '{}' | head -c 500
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}

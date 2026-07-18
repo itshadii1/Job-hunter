@@ -1,0 +1,7 @@
+# Optional: upgrades recall from lexical (hashing) to true semantic embeddings.
+# Pulls torch (~a few hundred MB). Install only if you want better matching:
+#   pip install -r requirements-ml.txt
+# The app auto-detects and uses this when present; otherwise it falls back to
+# the built-in zero-dependency hashing embedder.
+-r requirements.txt
+sentence-transformers==3.3.1

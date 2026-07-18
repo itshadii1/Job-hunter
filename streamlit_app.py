@@ -1,0 +1,408 @@
+"""JobHunter AI — Streamlit UI.
+
+A single-file Streamlit front end that reuses the FastAPI backend's Python
+directly (no HTTP layer): it opens a DB session and calls the same router/service
+functions the REST API exposes. Deploys free to Streamlit Community Cloud with a
+free Neon Postgres — see DEPLOY.md.
+
+Runs entirely on the free local funnel (numpy embeddings + truthful templates);
+add ANTHROPIC_API_KEY in Streamlit secrets only if you want Claude upgrades.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+import streamlit as st
+
+# set_page_config must be the very first Streamlit command in the script.
+st.set_page_config(page_title="JobHunter AI", page_icon="🎯", layout="wide")
+
+# --- Make the backend importable + seed config from secrets ----------------
+# Must happen BEFORE importing anything under `app.` (config is cached on first
+# read). On Streamlit Cloud these come from the app's Secrets; locally they fall
+# back to a throwaway SQLite file.
+sys.path.insert(0, str(Path(__file__).parent / "apps" / "api"))
+
+_SECRET_KEYS = (
+    "DATABASE_URL", "ANTHROPIC_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY",
+    "DEFAULT_COUNTRY", "EMAIL_ENABLED", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
+    "SMTP_PASSWORD", "SMTP_FROM", "DIGEST_EMAIL_TO",
+)
+for _k in _SECRET_KEYS:
+    try:
+        if _k in st.secrets:  # type: ignore[operator]
+            os.environ[_k] = str(st.secrets[_k])
+    except Exception:
+        pass  # no secrets.toml locally — fine
+os.environ.setdefault("DATABASE_URL", "sqlite:///./streamlit_dev.db")
+
+from app.connectors.base import JobQuery  # noqa: E402
+from app.connectors.company_boards import PROVIDERS  # noqa: E402
+from app.database import SessionLocal, init_db  # noqa: E402
+from app.deps import current_user  # noqa: E402
+from app.models import APPLICATION_STATUSES, Job  # noqa: E402
+from app.routers import analytics as analytics_router  # noqa: E402
+from app.routers import automation, jobs as jobs_router, match, tracker  # noqa: E402
+from app.routers import profile as profile_router  # noqa: E402
+from app.schemas import (  # noqa: E402
+    ApplicationCreate,
+    ApplicationUpdate,
+    DigestOut,
+    DigestRunRequest,
+    GenerateDocRequest,
+    ProfileUpdate,
+    SavedSearchCreate,
+    SavedSearchOut,
+    SearchRequest,
+    TargetCompany,
+)
+from app.services.resume_parser import parse_resume  # noqa: E402
+
+
+@st.cache_resource
+def _bootstrap() -> bool:
+    init_db()
+    return True
+
+
+_bootstrap()
+
+
+@contextmanager
+def session():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def _uid() -> int:
+    with session() as db:
+        return current_user(db).id
+
+
+DOC_LABELS = {
+    "resume": "Résumé",
+    "cover_letter": "Cover letter",
+    "company_brief": "Company brief",
+    "interview_questions": "Likely questions",
+}
+STATUS_LABELS = {s: s.capitalize() for s in APPLICATION_STATUSES}
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+def page_profile() -> None:
+    st.header("Profile & résumé")
+    st.caption("Upload a résumé to pre-fill your profile, then edit anything. Parsing is local — "
+               "nothing is sent to any AI.")
+
+    up = st.file_uploader("Upload résumé (PDF or DOCX)", type=["pdf", "docx"])
+    if up is not None and st.button("Parse & fill profile"):
+        try:
+            parsed = parse_resume(up.getvalue(), up.type or "", up.name)
+            with session() as db:
+                p = current_user(db).profile
+                p.raw_text = parsed.get("raw_text")
+                if parsed.get("full_name") and not p.full_name:
+                    p.full_name = parsed["full_name"]
+                if parsed.get("email") and not p.email:
+                    p.email = parsed["email"]
+                if parsed.get("phone") and not p.phone:
+                    p.phone = parsed["phone"]
+                if parsed.get("links"):
+                    p.links = {**(p.links or {}), **parsed["links"]}
+                if parsed.get("skills"):
+                    p.skills = sorted(set(p.skills or []) | set(parsed["skills"]))
+                db.commit()
+            st.success("Parsed and merged into your profile.")
+        except Exception as exc:  # noqa: BLE001
+            st.error(f"Could not parse résumé: {exc}")
+
+    with session() as db:
+        p = current_user(db).profile
+        cur = {
+            "full_name": p.full_name or "", "email": p.email or "", "phone": p.phone or "",
+            "location": p.location or "", "headline": p.headline or "", "summary": p.summary or "",
+            "skills": ", ".join(p.skills or []),
+            "prefs": p.preferences or {},
+        }
+
+    with st.form("profile_form"):
+        c1, c2 = st.columns(2)
+        full_name = c1.text_input("Full name", cur["full_name"])
+        email = c2.text_input("Email", cur["email"])
+        phone = c1.text_input("Phone", cur["phone"])
+        location = c2.text_input("Location", cur["location"])
+        headline = st.text_input("Headline", cur["headline"])
+        summary = st.text_area("Summary", cur["summary"], height=100)
+        skills = st.text_area("Skills (comma-separated)", cur["skills"], height=80)
+        st.markdown("**Preferences**")
+        c3, c4, c5 = st.columns(3)
+        roles = c3.text_input("Target roles (comma-sep)", ", ".join(cur["prefs"].get("roles", [])))
+        remote = c4.selectbox("Remote", ["any", "remote", "hybrid", "onsite"],
+                              index=["any", "remote", "hybrid", "onsite"].index(
+                                  cur["prefs"].get("remote", "any")))
+        seniority = c5.text_input("Seniority", cur["prefs"].get("seniority") or "")
+        if st.form_submit_button("Save profile"):
+            patch = ProfileUpdate(
+                full_name=full_name or None, email=email or None, phone=phone or None,
+                location=location or None, headline=headline or None, summary=summary or None,
+                skills=[s.strip() for s in skills.split(",") if s.strip()],
+                preferences={
+                    "roles": [r.strip() for r in roles.split(",") if r.strip()],
+                    "remote": remote,
+                    "seniority": seniority or None,
+                },
+            )
+            with session() as db:
+                profile_router.update_profile(patch, current_user(db), db)
+            st.success("Profile saved.")
+
+
+def _job_row(job: dict, key: str) -> None:
+    c1, c2 = st.columns([5, 1])
+    with c1:
+        st.markdown(f"**[{job['title']}]({job['url']})** — {job.get('company_name') or '—'}"
+                    + (f" · {job['location']}" if job.get("location") else ""))
+        meta = job.get("source", "")
+        if job.get("salary_min"):
+            meta += f" · {int(job['salary_min']):,}+"
+        st.caption(meta)
+    if c2.button("Save", key=key):
+        with session() as db:
+            try:
+                tracker.create_application(ApplicationCreate(job_id=job["id"]), current_user(db), db)
+                st.toast("Saved to tracker")
+            except Exception as exc:  # noqa: BLE001
+                st.error(str(exc))
+
+
+def page_jobs() -> None:
+    st.header("Find jobs")
+    st.caption("Searches real sources when keys are set; otherwise a built-in mock source so it "
+               "always works.")
+    with st.form("search_form"):
+        c1, c2, c3 = st.columns([3, 2, 1])
+        kw = c1.text_input("Keywords", "backend engineer")
+        loc = c2.text_input("Location", "Remote")
+        remote = c3.checkbox("Remote", True)
+        go = st.form_submit_button("Search")
+    if go:
+        with session() as db:
+            resp = jobs_router.search_jobs(
+                SearchRequest(keywords=kw, location=loc, remote=remote, limit=25), db)
+        st.session_state["search"] = resp.model_dump()
+        st.success(f"{resp.found} found · {resp.new} new · sources: {', '.join(resp.sources)}")
+
+    data = st.session_state.get("search")
+    if data:
+        for i, job in enumerate(data["jobs"]):
+            _job_row(job, key=f"savejob_{job['id']}_{i}")
+
+
+def page_matches() -> None:
+    st.header("Matches")
+    st.caption("Ranked by fit against your profile. Free local funnel by default; add a Claude key "
+               "for richer explanations.")
+    if st.button("Run matching"):
+        with session() as db:
+            resp = match.run(current_user(db), db)
+        st.session_state["matches"] = resp.model_dump()
+        st.success(f"{resp.count} ranked · {'Claude' if resp.llm_used else 'heuristic'} reranker · "
+                   f"${resp.budget_remaining_usd:.2f} AI budget left today")
+
+    data = st.session_state.get("matches")
+    if not data:
+        with session() as db:
+            rows = match.list_matches(current_user(db), db, limit=100)
+            data = {"matches": [m.model_dump() for m in rows]}
+    for m in data["matches"]:
+        job = m["job"]
+        with st.container(border=True):
+            c1, c2 = st.columns([1, 6])
+            c1.metric("Fit", m["fit_score"])
+            with c2:
+                st.markdown(f"**[{job['title']}]({job['url']})** — {job.get('company_name') or '—'}")
+                if m.get("reasons"):
+                    st.write(m["reasons"])
+                chips = " ".join(f"`{s}`" for s in m.get("matched_skills", []))
+                gaps = " ".join(f"`–{s}`" for s in m.get("skill_gaps", []))
+                if chips or gaps:
+                    st.caption(f"Matches: {chips}   Gaps: {gaps}")
+                if st.button("Save to tracker", key=f"savematch_{job['id']}"):
+                    with session() as db:
+                        tracker.create_application(ApplicationCreate(job_id=job["id"]),
+                                                   current_user(db), db)
+                    st.toast("Saved to tracker")
+
+
+def page_tracker() -> None:
+    st.header("Tracker")
+    st.caption("Move a card by changing its status. Generate tailored docs and interview prep per job.")
+    with session() as db:
+        board = tracker.board(current_user(db), db).model_dump()
+
+    cols = st.columns(len(board["columns"]))
+    for col_ui, column in zip(cols, board["columns"]):
+        with col_ui:
+            st.markdown(f"**{STATUS_LABELS[column['status']]}** ({len(column['applications'])})")
+            for app in column["applications"]:
+                _tracker_card(app)
+
+
+def _tracker_card(app: dict) -> None:
+    job = app["job"]
+    with st.container(border=True):
+        st.markdown(f"**[{job['title']}]({job['url']})**")
+        st.caption(job.get("company_name") or "—")
+        new_status = st.selectbox(
+            "Status", list(APPLICATION_STATUSES),
+            index=list(APPLICATION_STATUSES).index(app["status"]),
+            key=f"status_{app['id']}", label_visibility="collapsed",
+        )
+        if new_status != app["status"]:
+            with session() as db:
+                tracker.update_application(app["id"], ApplicationUpdate(status=new_status),
+                                           current_user(db), db)
+            st.rerun()
+
+        with st.expander(f"Details · {len(app['docs'])} doc(s)"):
+            c1, c2 = st.columns(2)
+            kinds = [("resume", "Tailor résumé"), ("cover_letter", "Cover letter"),
+                     ("company_brief", "Company brief"), ("interview_questions", "Likely Qs")]
+            for (kind, label), c in zip(kinds, [c1, c2, c1, c2]):
+                if c.button(label, key=f"gen_{kind}_{app['id']}"):
+                    with session() as db:
+                        try:
+                            tracker.generate_application_doc(
+                                app["id"], GenerateDocRequest(kind=kind), current_user(db), db)
+                            st.toast(f"Generated {DOC_LABELS[kind]}")
+                        except Exception as exc:  # noqa: BLE001
+                            st.error(str(exc))
+                    st.rerun()
+
+            if app["docs"]:
+                # Tabs (not expanders) so this can live inside the Details expander.
+                titles = []
+                for d in app["docs"]:
+                    t = DOC_LABELS.get(d["kind"], d["kind"])
+                    if d.get("ats_score") is not None:
+                        t += f" · ATS {d['ats_score']}"
+                    titles.append(t)
+                for tab, d in zip(st.tabs(titles), app["docs"]):
+                    with tab:
+                        st.markdown(d["content"])
+
+            notes = st.text_area("Notes", app.get("notes") or "", key=f"notes_{app['id']}")
+            if st.button("Save notes", key=f"savenotes_{app['id']}"):
+                with session() as db:
+                    tracker.update_application(app["id"], ApplicationUpdate(notes=notes),
+                                               current_user(db), db)
+                st.toast("Notes saved")
+
+
+def page_searches() -> None:
+    st.header("Saved searches & digests")
+    st.caption("Reusable searches + target company boards. Run to build a digest of new high-fit jobs.")
+
+    with st.form("saved_search_form"):
+        name = st.text_input("Name", "Backend, remote")
+        c1, c2, c3 = st.columns(3)
+        kw = c1.text_input("Keywords", "backend engineer")
+        loc = c2.text_input("Location", "")
+        min_fit = c3.slider("Min fit", 0, 100, 60)
+        remote = st.checkbox("Remote only", True)
+        boards = st.text_area(
+            f"Target company boards, one per line ({', '.join(PROVIDERS)}:slug)",
+            placeholder="greenhouse:stripe\nlever:netflix", height=80)
+        if st.form_submit_button("Save search"):
+            targets = []
+            for line in boards.splitlines():
+                line = line.strip()
+                if ":" in line:
+                    prov, slug = line.split(":", 1)
+                    if prov.strip() in PROVIDERS and slug.strip():
+                        targets.append(TargetCompany(provider=prov.strip(), slug=slug.strip()))
+            with session() as db:
+                try:
+                    automation.create_search(SavedSearchCreate(
+                        name=name, keywords=kw, location=loc, remote=remote, min_fit=min_fit,
+                        target_companies=targets), current_user(db), db)
+                    st.success("Saved.")
+                except Exception as exc:  # noqa: BLE001
+                    st.error(str(exc))
+
+    with session() as db:
+        searches = [SavedSearchOut.model_validate(s).model_dump()
+                    for s in automation.list_searches(current_user(db), db)]
+
+    for s in searches:
+        c1, c2 = st.columns([4, 1])
+        c1.markdown(f"**{s['name']}** — _{s['keywords'] or 'no keywords'}_ · min fit {s['min_fit']}")
+        if c2.button("Run", key=f"runsearch_{s['id']}"):
+            with session() as db:
+                res = automation.run_digests(DigestRunRequest(saved_search_id=s["id"]),
+                                             current_user(db), db)
+            st.success(f"{res.total_new_items} new high-fit jobs. See below.")
+
+    st.divider()
+    st.subheader("Digests")
+    if st.button("Run all searches now"):
+        with session() as db:
+            res = automation.run_digests(DigestRunRequest(), current_user(db), db)
+        st.success(f"Ran {res.ran} · {res.total_new_items} new items.")
+    with session() as db:
+        digests = [DigestOut.model_validate(d).model_dump()
+                   for d in automation.list_digests(current_user(db), db, limit=20)]
+
+    for d in digests:
+        with st.expander(f"{d['title']}  ·  {d['item_count']} items"):
+            for it in d["items"]:
+                st.markdown(f"**[{it['fit_score']}] [{it['title']}]({it['url']})** — "
+                            f"{it.get('company') or '—'}  `{it['source']}`")
+                if it.get("reasons"):
+                    st.caption(it["reasons"])
+
+
+def page_analytics() -> None:
+    st.header("Analytics")
+    with session() as db:
+        f = analytics_router.get_funnel(current_user(db), db).model_dump()
+    if f["total"] == 0:
+        st.info("No applications tracked yet. Save some jobs in the Tracker.")
+        return
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Tracked", f["total"])
+    c2.metric("Response rate", f"{f['response_rate']}%")
+    c3.metric("Interview rate", f"{f['interview_rate']}%")
+    c4.metric("Offer rate", f"{f['offer_rate']}%")
+    st.bar_chart(f["by_status"])
+    st.caption(f"{f['docs_generated']} tailored documents generated.")
+
+
+# ---------------------------------------------------------------------------
+# Shell
+# ---------------------------------------------------------------------------
+PAGES = {
+    "Profile & résumé": page_profile,
+    "Find jobs": page_jobs,
+    "Matches": page_matches,
+    "Tracker": page_tracker,
+    "Searches & digests": page_searches,
+    "Analytics": page_analytics,
+}
+
+st.sidebar.title("🎯 JobHunter AI")
+choice = st.sidebar.radio("Go to", list(PAGES.keys()))
+st.sidebar.divider()
+_has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+st.sidebar.caption(("🟢 Claude enabled" if _has_key else "⚪️ Running free (no Claude key)")
+                   + " — all features work either way.")
+
+PAGES[choice]()

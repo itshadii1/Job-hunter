@@ -1,0 +1,22 @@
+# Secrets
+.env
+*.env.local
+.streamlit/secrets.toml
+
+# Python
+apps/api/.venv/
+__pycache__/
+*.pyc
+apps/api/storage/
+*.db
+
+# Node / Next.js
+node_modules/
+apps/web/.next/
+apps/web/next-env.d.ts
+
+# Editor / tooling
+.claude/
+
+# OS
+.DS_Store
