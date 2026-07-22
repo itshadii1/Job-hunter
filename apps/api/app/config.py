@@ -34,9 +34,13 @@ class Settings(BaseSettings):
     # Anthropic — unused until Phase 3. Left blank on purpose.
     anthropic_api_key: str = ""
 
-    # Job sources (Phase 2). Blank keys => connector inactive; mock fills in.
+    # Job sources (Phase 2). Blank keys => connector inactive.
     adzuna_app_id: str = ""
     adzuna_app_key: str = ""
+    # Sample/demo postings with fake apply links. OFF by default: a deployed app
+    # must never pass fabricated listings off as real openings. Turn on only for
+    # local demos where no real credentials exist.
+    enable_mock_jobs: bool = False
     # Fallback Adzuna country when the search location gives no hint.
     default_country: str = "in"
 

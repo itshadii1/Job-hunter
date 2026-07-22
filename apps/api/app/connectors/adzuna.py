@@ -29,6 +29,11 @@ _LOCATION_HINTS = {
 }
 _BASE = "https://api.adzuna.com/v1/api/jobs"
 
+# "Remote" is a working arrangement, not a place. Adzuna's `where` is a strict
+# geographic filter, so passing these through matches no location and returns
+# nothing — they become a keyword instead.
+_NON_GEOGRAPHIC = {"remote", "anywhere", "work from home", "wfh", "worldwide"}
+
 
 def resolve_country(location: str, default: str) -> str:
     low = (location or "").lower()
@@ -53,15 +58,23 @@ class AdzunaConnector(JobConnector):
     def search(self, query: JobQuery) -> list[RawJob]:
         s = get_settings()
         country = resolve_country(query.location, s.default_country)
+
+        location = (query.location or "").strip()
+        wants_remote = query.remote or location.lower() in _NON_GEOGRAPHIC
+
+        keywords = query.keywords.strip()
+        if wants_remote and "remote" not in keywords.lower():
+            keywords = f"{keywords} remote".strip()
+
         params = {
             "app_id": s.adzuna_app_id,
             "app_key": s.adzuna_app_key,
             "results_per_page": min(query.limit, 50),
-            "what": query.keywords,
+            "what": keywords,
             "content-type": "application/json",
         }
-        if query.location:
-            params["where"] = query.location
+        if location and location.lower() not in _NON_GEOGRAPHIC:
+            params["where"] = location
         if query.max_days_old:
             params["max_days_old"] = query.max_days_old
 

@@ -28,15 +28,20 @@ sys.path.insert(0, str(Path(__file__).parent / "apps" / "api"))
 
 _SECRET_KEYS = (
     "DATABASE_URL", "ANTHROPIC_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY",
-    "DEFAULT_COUNTRY", "EMAIL_ENABLED", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
-    "SMTP_PASSWORD", "SMTP_FROM", "DIGEST_EMAIL_TO",
+    "DEFAULT_COUNTRY", "ENABLE_MOCK_JOBS", "EMAIL_ENABLED", "SMTP_HOST",
+    "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DIGEST_EMAIL_TO",
 )
-for _k in _SECRET_KEYS:
-    try:
+# Touching st.secrets with no secrets file renders an error banner *per access*,
+# so check the file exists first. These are the two paths Streamlit reads, and
+# Community Cloud materialises the app's Secrets into the home-directory one.
+_SECRET_FILES = (
+    Path.home() / ".streamlit" / "secrets.toml",
+    Path(__file__).parent / ".streamlit" / "secrets.toml",
+)
+if any(p.exists() for p in _SECRET_FILES):
+    for _k in _SECRET_KEYS:
         if _k in st.secrets:  # type: ignore[operator]
             os.environ[_k] = str(st.secrets[_k])
-    except Exception:
-        pass  # no secrets.toml locally — fine
 os.environ.setdefault("DATABASE_URL", "sqlite:///./streamlit_dev.db")
 
 from app.connectors.base import JobQuery  # noqa: E402
@@ -60,6 +65,7 @@ from app.schemas import (  # noqa: E402
     TargetCompany,
 )
 from app.services.resume_parser import parse_resume  # noqa: E402
+from app.services.search import purge_sample_jobs  # noqa: E402
 
 
 @st.cache_resource
@@ -185,8 +191,8 @@ def _job_row(job: dict, key: str) -> None:
 
 def page_jobs() -> None:
     st.header("Find jobs")
-    st.caption("Searches real job boards when API keys are set; without them a clearly-labelled "
-               "mock source runs so the app still works.")
+    st.caption("Searches real job boards. Leave Location blank or set it to Remote for "
+               "location-independent roles.")
     with st.form("search_form"):
         c1, c2, c3 = st.columns([3, 2, 1])
         kw = c1.text_input("Keywords", "backend engineer")
@@ -198,12 +204,19 @@ def page_jobs() -> None:
             resp = jobs_router.search_jobs(
                 SearchRequest(keywords=kw, location=loc, remote=remote, limit=25), db)
         st.session_state["search"] = resp.model_dump()
-        st.success(f"{resp.found} found · {resp.new} new · sources: {', '.join(resp.sources)}")
+        if not resp.sources:
+            st.error(
+                "**No job source is configured, so nothing was searched.** Add "
+                "`ADZUNA_APP_ID` and `ADZUNA_APP_KEY` to this app's Secrets to search real "
+                "postings — free keys at developer.adzuna.com.",
+                icon="🔌",
+            )
+        else:
+            st.success(f"{resp.found} found · {resp.new} new · sources: {', '.join(resp.sources)}")
         if "mock" in resp.sources:
             st.warning(
-                "These are **sample listings, not real jobs** — the mock source ran because no "
-                "job-board API keys are configured. Add `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` to "
-                "this app's Secrets (free keys at developer.adzuna.com) to search real postings.",
+                "These are **sample listings, not real jobs**, and their apply links go nowhere. "
+                "Unset `ENABLE_MOCK_JOBS` and add real job-board keys to search actual postings.",
                 icon="⚠️",
             )
 
@@ -229,6 +242,23 @@ def page_matches() -> None:
         with session() as db:
             rows = match.list_matches(current_user(db), db, limit=100)
             data = {"matches": [m.model_dump() for m in rows]}
+
+    # Matching ranks whatever is in the jobs table, so sample rows stored before
+    # real keys were added keep surfacing with dead apply links.
+    sample = [m for m in data["matches"] if m["job"].get("source") == "mock"]
+    if sample:
+        st.warning(
+            f"{len(sample)} of these are **sample listings with dead apply links**, left over "
+            "from searches run before a real job source was configured.",
+            icon="⚠️",
+        )
+        if st.button(f"Remove {len(sample)} sample jobs"):
+            with session() as db:
+                removed = purge_sample_jobs(db)
+            st.session_state.pop("matches", None)
+            st.success(f"Removed {removed} sample jobs. Run a search, then match again.")
+            st.rerun()
+
     for m in data["matches"]:
         job = m["job"]
         with st.container(border=True):

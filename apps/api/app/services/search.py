@@ -75,6 +75,30 @@ def store_jobs(db: Session, raws: list[RawJob]) -> tuple[list[Job], int]:
     return stored, new_count
 
 
+def purge_sample_jobs(db: Session) -> int:
+    """Delete every mock-sourced job and anything derived from it.
+
+    Sample jobs stored before the mock source was made opt-in keep resurfacing
+    in matches, since matching ranks whatever is in the table. Dependants are
+    removed explicitly rather than relying on ON DELETE CASCADE, which SQLite
+    does not enforce unless foreign keys are switched on.
+    """
+    from app.models import Application, MatchResult
+
+    job_ids = list(db.scalars(select(Job.id).where(Job.source == "mock")))
+    if not job_ids:
+        return 0
+
+    for model in (MatchResult, Application):
+        for row in db.scalars(select(model).where(model.job_id.in_(job_ids))):
+            db.delete(row)
+    for job in db.scalars(select(Job).where(Job.id.in_(job_ids))):
+        db.delete(job)
+
+    db.commit()
+    return len(job_ids)
+
+
 def run_search(db: Session, query: JobQuery) -> dict:
     """Execute a search, persist new jobs, return a run summary + the jobs."""
     connectors = active_connectors(query.location)
