@@ -185,8 +185,8 @@ def _job_row(job: dict, key: str) -> None:
 
 def page_jobs() -> None:
     st.header("Find jobs")
-    st.caption("Searches real sources when keys are set; otherwise a built-in mock source so it "
-               "always works.")
+    st.caption("Searches real job boards when API keys are set; without them a clearly-labelled "
+               "mock source runs so the app still works.")
     with st.form("search_form"):
         c1, c2, c3 = st.columns([3, 2, 1])
         kw = c1.text_input("Keywords", "backend engineer")
@@ -199,6 +199,13 @@ def page_jobs() -> None:
                 SearchRequest(keywords=kw, location=loc, remote=remote, limit=25), db)
         st.session_state["search"] = resp.model_dump()
         st.success(f"{resp.found} found · {resp.new} new · sources: {', '.join(resp.sources)}")
+        if "mock" in resp.sources:
+            st.warning(
+                "These are **sample listings, not real jobs** — the mock source ran because no "
+                "job-board API keys are configured. Add `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` to "
+                "this app's Secrets (free keys at developer.adzuna.com) to search real postings.",
+                icon="⚠️",
+            )
 
     data = st.session_state.get("search")
     if data:
