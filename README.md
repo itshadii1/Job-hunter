@@ -43,13 +43,17 @@ ANTHROPIC_API_KEY=sk-ant-...
 Restart the API. `/match/run` then uses Haiku (with prompt caching on your resume) until the daily
 `DAILY_LLM_BUDGET_USD` cap is hit, at which point it transparently falls back to the heuristic scorer.
 
-### Adding real job listings (Adzuna)
-Free credentials at https://developer.adzuna.com/ — then in `.env`:
+### Job sources — real listings with zero keys
+Searches fan out to **free key-less APIs out of the box** — **Remotive**, **Jobicy**, and
+**Arbeitnow** — so a fresh deploy fetches real postings with no configuration
+(`ENABLE_FREE_SOURCES=true` by default). A failing source is skipped and reported, never fatal.
+
+For broader, location-specific coverage add **Adzuna** (free at https://developer.adzuna.com/):
 ```
 ADZUNA_APP_ID=your_id
 ADZUNA_APP_KEY=your_key
 ```
-With keys set, searches use Adzuna automatically; without them, they fall back to the mock source.
+Results are deduped across sources (same role + company collapses; keyed sources win ties).
 
 ## Run it
 

@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     enable_mock_jobs: bool = False
     # Fallback Adzuna country when the search location gives no hint.
     default_country: str = "in"
+    # Free key-less job APIs (Remotive, Jobicy, Arbeitnow). ON by default so a
+    # fresh deploy fetches real postings with zero configuration; set to false
+    # to search only keyed sources.
+    enable_free_sources: bool = True
 
     # ---- Phase 3: matching engine ----
     # Local embeddings are the default (free, no key). Set to False to force the

@@ -13,11 +13,20 @@ from __future__ import annotations
 from app.config import get_settings
 from app.connectors.adzuna import AdzunaConnector
 from app.connectors.base import JobConnector
+from app.connectors.free_sources import (
+    ArbeitnowConnector,
+    JobicyConnector,
+    RemotiveConnector,
+)
 from app.connectors.mock import MockConnector
 
-# Order matters only for tie-breaking during dedup (earlier wins).
+# Order matters only for tie-breaking during dedup (earlier wins). Adzuna first
+# (richest metadata when keys exist), then the free key-less sources.
 ALL_CONNECTORS: list[JobConnector] = [
     AdzunaConnector(),
+    RemotiveConnector(),
+    JobicyConnector(),
+    ArbeitnowConnector(),
     MockConnector(),
 ]
 

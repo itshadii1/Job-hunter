@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent / "apps" / "api"))
 
 _SECRET_KEYS = (
     "DATABASE_URL", "ANTHROPIC_API_KEY", "ADZUNA_APP_ID", "ADZUNA_APP_KEY",
-    "DEFAULT_COUNTRY", "ENABLE_MOCK_JOBS", "EMAIL_ENABLED", "SMTP_HOST",
+    "DEFAULT_COUNTRY", "ENABLE_MOCK_JOBS", "ENABLE_FREE_SOURCES", "EMAIL_ENABLED", "SMTP_HOST",
     "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "DIGEST_EMAIL_TO",
 )
 # Touching st.secrets with no secrets file renders an error banner *per access*,
@@ -58,6 +58,7 @@ from app.schemas import (  # noqa: E402
     DigestOut,
     DigestRunRequest,
     GenerateDocRequest,
+    JobOut,
     ProfileUpdate,
     SavedSearchCreate,
     SavedSearchOut,
@@ -171,15 +172,34 @@ def page_profile() -> None:
             st.success("Profile saved.")
 
 
+def _fmt_salary(job: dict) -> str:
+    lo, hi = job.get("salary_min"), job.get("salary_max")
+    if not lo and not hi:
+        return ""
+    cur = job.get("salary_currency") or ""
+    if lo and hi and int(lo) != int(hi):
+        return f"{cur} {int(lo):,}–{int(hi):,}".strip()
+    return f"{cur} {int(lo or hi):,}+".strip()
+
+
+def _fmt_posted(job: dict) -> str:
+    val = job.get("posted_at")
+    if not val:
+        return ""
+    return f"posted {str(val)[:10]}"
+
+
 def _job_row(job: dict, key: str) -> None:
     c1, c2 = st.columns([5, 1])
     with c1:
         st.markdown(f"**[{job['title']}]({job['url']})** — {job.get('company_name') or '—'}"
-                    + (f" · {job['location']}" if job.get("location") else ""))
-        meta = job.get("source", "")
-        if job.get("salary_min"):
-            meta += f" · {int(job['salary_min']):,}+"
+                    + (f" · {job['location']}" if job.get("location") else "")
+                    + (" · 🌍 remote" if job.get("remote") else ""))
+        meta = " · ".join(x for x in (job.get("source", ""), _fmt_salary(job), _fmt_posted(job)) if x)
         st.caption(meta)
+        if job.get("description"):
+            with st.expander("Description"):
+                st.write(job["description"][:3000])
     if c2.button("Save", key=key):
         with session() as db:
             try:
@@ -189,41 +209,76 @@ def _job_row(job: dict, key: str) -> None:
                 st.error(str(exc))
 
 
+def _render_job_list(jobs: list[dict], key_prefix: str) -> None:
+    """Job list with source filter and sorting."""
+    if not jobs:
+        st.info("Nothing to show yet.")
+        return
+    sources = sorted({j.get("source", "?") for j in jobs})
+    c1, c2 = st.columns([3, 2])
+    picked = c1.multiselect("Filter by source", sources, default=sources,
+                            key=f"{key_prefix}_src")
+    order = c2.selectbox("Sort by", ["Relevance", "Newest first", "Salary (high→low)"],
+                         key=f"{key_prefix}_sort")
+    shown = [j for j in jobs if j.get("source") in picked]
+    if order == "Newest first":
+        shown = sorted(shown, key=lambda j: str(j.get("posted_at") or ""), reverse=True)
+    elif order == "Salary (high→low)":
+        shown = sorted(shown, key=lambda j: j.get("salary_max") or j.get("salary_min") or 0,
+                       reverse=True)
+    st.caption(f"{len(shown)} of {len(jobs)} shown")
+    for i, job in enumerate(shown):
+        _job_row(job, key=f"{key_prefix}_{job['id']}_{i}")
+
+
 def page_jobs() -> None:
     st.header("Find jobs")
-    st.caption("Searches real job boards. Leave Location blank or set it to Remote for "
-               "location-independent roles.")
-    with st.form("search_form"):
-        c1, c2, c3 = st.columns([3, 2, 1])
-        kw = c1.text_input("Keywords", "backend engineer")
-        loc = c2.text_input("Location", "Remote")
-        remote = c3.checkbox("Remote", True)
-        go = st.form_submit_button("Search")
-    if go:
-        with session() as db:
-            resp = jobs_router.search_jobs(
-                SearchRequest(keywords=kw, location=loc, remote=remote, limit=25), db)
-        st.session_state["search"] = resp.model_dump()
-        if not resp.sources:
-            st.error(
-                "**No job source is configured, so nothing was searched.** Add "
-                "`ADZUNA_APP_ID` and `ADZUNA_APP_KEY` to this app's Secrets to search real "
-                "postings — free keys at developer.adzuna.com.",
-                icon="🔌",
-            )
-        else:
-            st.success(f"{resp.found} found · {resp.new} new · sources: {', '.join(resp.sources)}")
-        if "mock" in resp.sources:
-            st.warning(
-                "These are **sample listings, not real jobs**, and their apply links go nowhere. "
-                "Unset `ENABLE_MOCK_JOBS` and add real job-board keys to search actual postings.",
-                icon="⚠️",
-            )
+    st.caption("Searches real job boards — free sources (Remotive, Jobicy, Arbeitnow) work with "
+               "zero keys; add Adzuna keys for broader, location-specific coverage.")
+    tab_search, tab_browse = st.tabs(["🔎 Search", "🗂 Recently fetched"])
 
-    data = st.session_state.get("search")
-    if data:
-        for i, job in enumerate(data["jobs"]):
-            _job_row(job, key=f"savejob_{job['id']}_{i}")
+    with tab_search:
+        with st.form("search_form"):
+            c1, c2, c3 = st.columns([3, 2, 1])
+            kw = c1.text_input("Keywords", "backend engineer")
+            loc = c2.text_input("Location", "Remote")
+            remote = c3.checkbox("Remote", True)
+            go = st.form_submit_button("Search")
+        if go:
+            with st.spinner("Searching job boards…"):
+                with session() as db:
+                    resp = jobs_router.search_jobs(
+                        SearchRequest(keywords=kw, location=loc, remote=remote, limit=25), db)
+            st.session_state["search"] = resp.model_dump()
+            if not resp.sources:
+                st.error(
+                    "**No job source is active, so nothing was searched.** Free sources are "
+                    "disabled (`ENABLE_FREE_SOURCES=false`) and no Adzuna keys are set. "
+                    "Re-enable free sources or add `ADZUNA_APP_ID`/`ADZUNA_APP_KEY`.",
+                    icon="🔌",
+                )
+            else:
+                st.success(f"{resp.found} found · {resp.new} new · "
+                           f"sources: {', '.join(resp.sources)}")
+            for err in resp.errors:
+                st.warning(f"A source failed and was skipped: `{err}`", icon="⚠️")
+            if "mock" in resp.sources:
+                st.warning(
+                    "These are **sample listings, not real jobs**, and their apply links go "
+                    "nowhere. Unset `ENABLE_MOCK_JOBS` to search actual postings.",
+                    icon="⚠️",
+                )
+
+        data = st.session_state.get("search")
+        if data:
+            _render_job_list(data["jobs"], key_prefix="savejob")
+
+    with tab_browse:
+        st.caption("Everything fetched so far, across all searches and digests — newest first.")
+        with session() as db:
+            recent = [JobOut.model_validate(j).model_dump()
+                      for j in jobs_router.list_jobs(db, limit=100, offset=0)]
+        _render_job_list(recent, key_prefix="recent")
 
 
 def page_matches() -> None:
@@ -259,6 +314,10 @@ def page_matches() -> None:
             st.success(f"Removed {removed} sample jobs. Run a search, then match again.")
             st.rerun()
 
+    if data["matches"]:
+        min_fit = st.slider("Minimum fit", 0, 100, 0, key="matches_min_fit")
+        data = {"matches": [m for m in data["matches"] if m["fit_score"] >= min_fit]}
+
     for m in data["matches"]:
         job = m["job"]
         with st.container(border=True):
@@ -284,6 +343,21 @@ def page_tracker() -> None:
     st.caption("Move a card by changing its status. Generate tailored docs and interview prep per job.")
     with session() as db:
         board = tracker.board(current_user(db), db).model_dump()
+
+    all_apps = [(col["status"], app) for col in board["columns"] for app in col["applications"]]
+    if all_apps:
+        import csv
+        import io
+
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["status", "title", "company", "location", "url", "source", "notes"])
+        for status, app in all_apps:
+            j = app["job"]
+            w.writerow([status, j.get("title"), j.get("company_name"), j.get("location"),
+                        j.get("url"), j.get("source"), app.get("notes") or ""])
+        st.download_button("⬇️ Export applications (CSV)", buf.getvalue(),
+                           file_name="applications.csv", mime="text/csv")
 
     cols = st.columns(len(board["columns"]))
     for col_ui, column in zip(cols, board["columns"]):
@@ -441,5 +515,13 @@ st.sidebar.divider()
 _has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
 st.sidebar.caption(("🟢 Claude enabled" if _has_key else "⚪️ Running free (no Claude key)")
                    + " — all features work either way.")
+
+from app.connectors.registry import active_connectors  # noqa: E402
+
+_active = [c.name for c in active_connectors("")]
+if _active:
+    st.sidebar.caption("Job sources: " + ", ".join(f"`{n}`" for n in _active))
+else:
+    st.sidebar.caption("🔌 No job sources active — searches will return nothing.")
 
 PAGES[choice]()
